@@ -1,0 +1,64 @@
+name: Build and Release Windows EXE
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install PySide6-Essentials and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install PySide6-Essentials pyinstaller
+
+      - name: Run unit tests
+        run: python -m unittest -v test_crypto_core.py
+
+      - name: Build lean Windows executable
+        run: python -m PyInstaller --noconfirm --clean addxor.spec
+
+      - name: Prepare versioned asset
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $assetName = "addxor-desktop-$tag-win64.exe"
+          Copy-Item "dist\addxor-desktop.exe" "dist\$assetName"
+          $hash = (Get-FileHash "dist\$assetName" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $assetName" | Out-File -Encoding ascii "dist\$assetName.sha256"
+          "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ASSET_NAME=$assetName" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Upload asset to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = $env:TAG
+          $asset = "dist\$env:ASSET_NAME"
+          $sha = "dist\$env:ASSET_NAME.sha256"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag $asset $sha --title "$tag - 独立可执行版 (Windows x64)" --notes "自动构建的独立 Windows 64 位单文件可执行版，无需安装 Python/Qt 环境。"
+          } else {
+            gh release upload $tag $asset $sha --clobber
+          }
